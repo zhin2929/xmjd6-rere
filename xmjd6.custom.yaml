@@ -60,7 +60,7 @@ patch:
   #   @15 punct_direct_enabled        @16 equal_direct_enabled
   # 1=默认开启，0=默认关闭。
   switches/@1/reset: 0                # 单字优先；1=开，0=关
-  switches/@7/reset: 1                # Emoji
+  switches/@7/reset: 0                # Emoji；1=默认开，0=默认关
   switches/@8/reset: 1                # 630 简码提示
   switches/@9/reset: 1                # 逐码候选
   switches/@11/reset: 1               # 快符开关；1=开（候选模式），0=关（空码时直接上屏有输入时作次选键上屏第2个候选）
