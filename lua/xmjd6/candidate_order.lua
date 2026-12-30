@@ -249,11 +249,19 @@ function M.parse_line(line, line_no)
         target_code = parts[4]:lower(),
         line_no = line_no,
     }
-    local new_code = parts[5] and parts[5]:lower() or ""
+    local fifth = parts[5] and trim(parts[5]) or ""
+    local top_only = fifth:lower() == "@top"
+    local new_code = top_only and "" or fifth:lower()
     if rec.promoted == "" or rec.displaced == "" or not is_code(rec.old_code) or not is_code(rec.target_code) then
         return nil, "第 " .. tostring(line_no) .. " 行存在空字段或非法编码"
     end
     rec.same_code = rec.old_code == rec.target_code
+    if top_only then
+        if not rec.same_code then
+            return nil, "第 " .. tostring(line_no) .. " 行 @top 只能用于同码置顶（原码需等于目标码）"
+        end
+        rec.top_only = true
+    end
     if new_code ~= "" then
         if not is_code(new_code) then
             return nil, "第 " .. tostring(line_no) .. " 行补码非法"
@@ -970,6 +978,7 @@ local function copy_record(rec)
         target_code = rec.target_code,
         new_code = rec.new_code,
         same_code = rec.same_code,
+        top_only = rec.top_only,
         line_no = rec.line_no,
     }
 end
@@ -1131,6 +1140,110 @@ local function line_exists(lines, needle)
         if line == needle then return true end
     end
     return false
+end
+
+-- ════════════════════════════════════════════════════════════════
+-- 同码置顶（candidate_order.txt 第 5 列 @top）
+--   记录格式：置顶词<TAB>码<TAB>原首位词<TAB>码<TAB>@top
+--   translator 会把置顶词以最高 quality 注入到该码，filter 隐藏它的原生副本；
+--   原首位词及其它候选保持原有顺序。适合「和 / 好」这类同码同长度候选换位。
+--   与普通「编码前移一位」记录不同：不生成新码、不把原首位词挤到别的码。
+-- ════════════════════════════════════════════════════════════════
+local function read_raw_lines(path)
+    local lines = {}
+    local f = io.open(path, "r")
+    if f then
+        for line in f:lines() do
+            lines[#lines + 1] = line
+        end
+        f:close()
+    end
+    return lines
+end
+
+local function write_raw_lines(path, lines)
+    local wf = io.open(path, "w")
+    if not wf then return false end
+    local ok = true
+    if #lines > 0 then
+        ok = wf:write(table.concat(lines, "\n"), "\n") ~= nil
+    end
+    local closed = wf:close()
+    return ok and closed ~= false
+end
+
+function M.get_same_code_top(target_code, filename)
+    target_code = trim(target_code):lower()
+    if not is_code(target_code) then return nil end
+    local data = M.load(filename)
+    for _, rec in ipairs(data.by_target[target_code] or {}) do
+        if rec.top_only then return copy_record(rec) end
+    end
+    return nil
+end
+
+local function has_non_top_conflict(records, target_code)
+    for _, rec in ipairs(records or {}) do
+        if not rec.top_only then
+            if rec.target_code == target_code or rec.old_code == target_code
+                or (rec.new_code and rec.new_code == target_code) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function M.set_same_code_top(target_code, promoted, displaced, path)
+    target_code = trim(target_code):lower()
+    promoted = trim(promoted)
+    displaced = trim(displaced)
+    if not is_code(target_code) or promoted == "" or displaced == ""
+        or promoted == displaced then
+        return false
+    end
+    path = path or M.store_path(M.default_filename)
+    local lines = read_raw_lines(path)
+    local records = {}
+    for _, line in ipairs(lines) do
+        local rec = M.parse_line(line, 0)
+        if rec then records[#records + 1] = rec end
+    end
+    -- 普通调频记录已经管着这个码时不抢：避免隐藏 / 补码语义互相打架。
+    if has_non_top_conflict(records, target_code) then return false end
+
+    local kept = {}
+    for _, line in ipairs(lines) do
+        local rec = M.parse_line(line, 0)
+        if not (rec and rec.top_only and rec.target_code == target_code) then
+            kept[#kept + 1] = line
+        end
+    end
+    kept[#kept + 1] = table.concat({ promoted, target_code, displaced, target_code, "@top" }, "\t")
+    if not write_raw_lines(path, kept) then return false end
+    clear_cache()
+    return true
+end
+
+function M.remove_same_code_top(target_code, path)
+    target_code = trim(target_code):lower()
+    if not is_code(target_code) then return false end
+    path = path or M.store_path(M.default_filename)
+    local lines = read_raw_lines(path)
+    local kept = {}
+    local removed = false
+    for _, line in ipairs(lines) do
+        local rec = M.parse_line(line, 0)
+        if rec and rec.top_only and rec.target_code == target_code then
+            removed = true
+        else
+            kept[#kept + 1] = line
+        end
+    end
+    if not removed then return false end
+    if not write_raw_lines(path, kept) then return false end
+    clear_cache()
+    return true
 end
 
 local function add_text_chars(wanted, text)
@@ -1994,6 +2107,9 @@ local function management_query(input)
 end
 
 local function management_comment(rec)
+    if rec.top_only then
+        return "同码置顶〔调频·第" .. tostring(rec.line_no) .. "行·按0撤销〕"
+    end
     local moved = "下移"
     if rec.new_code and rec.new_code ~= "" then moved = "→" .. rec.new_code end
     return "原码" .. rec.old_code .. "；" .. rec.displaced .. moved

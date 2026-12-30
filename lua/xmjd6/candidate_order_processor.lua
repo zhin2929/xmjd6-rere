@@ -12,6 +12,11 @@
 -- 一起顶上来（一次按键完成整条链，用户第 9 轮要求）；
 -- 兜底路径 = 非字母键（空格/数字/回车/←→…）触发，管那些历史遗留的空码。
 -- 两条路共用 next_in_line()。详见下方注释。
+--
+-- 同码置顶：当候选的编码已经是最短合法码、无法再「少一位」时（例如 h 码下的
+-- 和 / 好），按 0 改为同码排序：首个同码精确候选与第二个同码精确候选互换；
+-- 若用方向键高亮了其它同码候选，则把它提到首位。规则写入 candidate_order.txt
+-- （第 5 列为 @top），即时生效，不需要重新部署。
 
 local core = require("xmjd6.candidate_order").core
 
@@ -632,8 +637,48 @@ local function processor(key, env)
         -- `#input <= floor_len` 完全等价；对补全候选落点码比 input 只短一位，
         -- 若还按 input 判，4 字词上的补全（如 ceel 上的「从上市以来 ~ii」，
         -- 真实码 ceelii）会被误挡 —— 它的落点 ceeli 其实是合法的 k=1 档位。
+        if promoted_code == target_code then
+            -- 同码置顶：已经是合法最短码，不能再缩短。
+            -- 默认（高亮在首位）与同码的下一个精确候选互换；高亮在别处则提到首位。
+            local top = first
+            local chosen = selected
+            if selected.text == top.text then
+                local second = get_candidate_at(comp, 1)
+                if second and second.text and second.text ~= ""
+                    and candidate_code(second, target_code) == target_code then
+                    chosen = second
+                else
+                    chosen = nil
+                end
+            end
+            if chosen and chosen.text ~= top.text then
+                if core.set_same_code_top(
+                    target_code,
+                    chosen.text,
+                    top.text,
+                    core.store_path(store_file)
+                ) then
+                    menu_first_cache = {}
+                    context:clear()
+                    return kAccepted
+                end
+            end
+        end
         context:clear()
         return kAccepted
+    end
+
+    -- 普通「编码前移一位」接管目标码之前，先让该码上的同码置顶规则让位；
+    -- 如果源码的置顶词正是本次要前移的词，也清掉源码规则，避免同一个词被注入两次。
+    do
+        local store_path = core.store_path(store_file)
+        if core.get_same_code_top(short_code, store_file) then
+            core.remove_same_code_top(short_code, store_path)
+        end
+        local source_top = core.get_same_code_top(promoted_code, store_file)
+        if source_top and source_top.promoted == promoted then
+            core.remove_same_code_top(promoted_code, store_path)
+        end
     end
 
     local ok = core.append_order({
